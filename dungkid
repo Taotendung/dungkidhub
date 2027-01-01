@@ -1,0 +1,410 @@
+--!nocheck
+--[[
+════════════════════════════════════════════════════════════════════════
+  DUNGKID HUB — BẢN "D"  (rebrand từ RealKid Hub)
+  ─ Giữ nguyên 100% công năng gốc: vẫn load loader chính chủ RealKid
+    (mọi chức năng / key / game-support y nguyên, tự cập nhật bản mới
+    nhất từ server tác giả → tương thích Blox Fruits bản mới nhất).
+  ─ Đổi TÊN hiển thị trong GUI: RealKidHub → DungKidHub.
+  ─ Đổi AVATAR chữ: R → D (và cả avatar dạng ảnh headshot nếu có).
+  ─ Lớp tương thích executor yếu / mobile (BloxLite, ...): fallback
+    HttpGet, loadstring, getgenv, task.wait, retry tải 3 lần.
+
+  CÁCH DÙNG: dán toàn bộ file này vào executor rồi Execute.
+  Chỉnh chữ / tên / màu ở mục CONFIG ngay bên dưới.
+════════════════════════════════════════════════════════════════════════
+]]
+
+-- ═══════════════════════ CONFIG ═══════════════════════
+local CONFIG = {
+    HubName         = "DungKidHub",                 -- tên hiển thị mới trong GUI
+    Letter          = "D",                  -- chữ avatar mới
+    OriginalLetter  = "R",                    -- chữ avatar gốc của hub (R)
+    TextColor       = Color3.fromRGB(255, 255, 255),   -- màu chữ avatar
+    BackgroundColor = Color3.fromRGB(20, 20, 28),     -- màu nền avatar
+    Circle          = true,                    -- bo tròn avatar
+    ReplaceLogo     = true,                      -- đổi cả logo trong GUI hub
+    ExtraNames      = {},                            -- thêm tên phần tử avatar nếu cần
+    FallbackSeconds = 25,                  -- sau N giây chưa nhận diện được GUI hub → quét rộng
+    HttpRetries     = 3,                   -- số lần thử tải lại nếu mạng lỗi
+}
+
+local TAG = "[" .. CONFIG.HubName .. "] "
+
+-- ═══════════════════ LỚP TƯƠNG THÍCH EXECUTOR ═══════════════════
+local G = _G
+pcall(function()
+    if type(getgenv) == "function" then
+        G = getgenv()
+    else
+        local env = (type(shared) == "table" and shared) or _G
+        getgenv = function() return env end
+        G = env
+    end
+end)
+
+if G.DungKidDLoaderLoaded then
+    warn(TAG .. "Script đã chạy rồi, bỏ qua lần chạy trùng.")
+    return
+end
+G.DungKidDLoaderLoaded = true
+
+local loadcode = loadstring or load
+local waitFn   = (task and task.wait) or wait
+local spawnFn  = (task and task.spawn) or function(f, ...) coroutine.wrap(f)(...) end
+
+local function httpGet(url)
+    local ok, body
+    ok, body = pcall(function() return game:HttpGet(url) end)
+    if ok and type(body) == "string" and #body > 0 then return body end
+
+    if type(httpget) == "function" then
+        ok, body = pcall(httpget, url)
+        if ok and type(body) == "string" and #body > 0 then return body end
+    end
+
+    local req = (syn and syn.request) or request or http_request
+        or (http and http.request) or (fluxus and fluxus.request)
+    if type(req) == "function" then
+        ok, body = pcall(function()
+            local res = req({ Url = url, Method = "GET" })
+            return res.Body or res.body
+        end)
+        if ok and type(body) == "string" and #body > 0 then return body end
+    end
+    error(TAG .. "Executor không hỗ trợ HttpGet/request: " .. tostring(url))
+end
+
+-- ═══════════════ BỘ REBRAND: TÊN → DUNGKID, AVATAR R → D ═══════════════
+local engineOk, engineErr = pcall(function()
+    local Players    = game:GetService("Players")
+    local CoreGui    = game:GetService("CoreGui")
+    local StarterGui = game:GetService("StarterGui")
+    local LP         = Players.LocalPlayer
+
+    local function contains(s, sub)
+        return string.find(s, sub, 1, true) ~= nil
+    end
+    local function containsAny(s, list)
+        for _, v in ipairs(list) do
+            if contains(s, v) then return true end
+        end
+        return false
+    end
+
+    local AVATAR_NAMES = { "avatar", "pfp", "profile", "headshot", "userimage",
+                           "playerimage", "userpic", "profilepic" }
+    local LOGO_NAMES   = { "logo", "hublogo", "hubicon" }
+    local LETTER_CTX   = { "avatar", "logo", "pfp", "icon", "brand", "title", "profile" }
+    local EXTRA        = {}
+    for _, n in ipairs(CONFIG.ExtraNames) do EXTRA[#EXTRA + 1] = string.lower(n) end
+
+    local SAFE_NAME = CONFIG.HubName:gsub("%%", "%%%%")
+    local NAME_LOW  = string.lower(CONFIG.HubName)
+
+    -- Thay mọi biến thể "RealKid / Real Kid / RealKidHub" (không phân biệt hoa thường)
+    local function rebrandString(t)
+        local out = tostring(t)
+        out = out:gsub("[Rr][Ee][Aa][Ll]%s*[Kk][Ii][Dd]%s*[Hh][Uu][Bb]", SAFE_NAME)
+        out = out:gsub("[Rr][Ee][Aa][Ll]%s*[Kk][Ii][Dd]", SAFE_NAME)
+        return out
+    end
+
+    local BLOCKED = {
+        "playerlist", "chat", "topbar", "backpack", "settings", "freecam",
+        "bubblechat", "experiencechat", "devconsole", "purchaseprompt",
+        "health", "touchcontrol", "avatareditor", "emotes", "selfview",
+        "report", "inspect", "loading", "teleport", "notification",
+        "tooltip", "toast", "robloxgui", "coregui",
+        "delta", "codex", "arceus", "fluxus", "hydrogen", "krnl", "synapse",
+        "scriptware", "wave", "swift", "solara", "xeno", "trigon", "evon",
+        "cryptic", "electron", "sentinel", "sirhurt", "volcano", "macsploit",
+        "bloxlite", "velocity", "bunni", "potassium", "seliware", "matcha",
+        "awp", "ronin", "zenith", "rift", "cosmic", "pulsar", "yerba",
+        "isaeva", "cherry", "volt", "celery", "nova", "opacity", "pluto",
+        "splash", "krampus", "executor", "injector", "imgui",
+    }
+
+    local roots      = {}
+    local rootSet    = {}
+    local processed  = setmetatable({}, { __mode = "k" })
+    local hubGui     = setmetatable({}, { __mode = "k" })
+    local registered = setmetatable({}, { __mode = "k" })
+    local postStart  = setmetatable({}, { __mode = "k" })
+    local watchedImg = setmetatable({}, { __mode = "k" })
+    local watchedTxt = setmetatable({}, { __mode = "k" })
+    local initialScanDone = false
+    local fallbackActive  = false
+
+    local function addRoot(obj)
+        if obj and not rootSet[obj] then
+            rootSet[obj] = true
+            roots[#roots + 1] = obj
+        end
+    end
+    pcall(function() addRoot(CoreGui) end)
+    pcall(function() addRoot(LP:WaitForChild("PlayerGui")) end)
+    pcall(function() if type(gethui) == "function" then addRoot(gethui()) end end)
+
+    local function rootGuiOf(inst)
+        local cur = inst
+        while cur do
+            if rootSet[cur] then return cur end
+            if cur:IsA("ScreenGui") or cur:IsA("BillboardGui") or cur:IsA("SurfaceGui") then
+                return cur
+            end
+            cur = cur.Parent
+        end
+        return nil
+    end
+
+    local function isBlocked(gui)
+        local n = string.lower(gui.Name)
+        if contains(n, "realkid") or contains(n, "real kid") or contains(n, NAME_LOW) then
+            return false
+        end
+        return containsAny(n, BLOCKED)
+    end
+
+    local function isHubMarker(inst)
+        local n = string.lower(inst.Name)
+        if contains(n, "realkid") or contains(n, "real kid") or contains(n, NAME_LOW) then
+            return true
+        end
+        if inst:IsA("TextLabel") or inst:IsA("TextButton") or inst:IsA("TextBox") then
+            local t = string.lower(tostring(inst.Text))
+            if contains(t, "realkid") or contains(t, "real kid") or contains(t, NAME_LOW) then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function isAvatarImage(inst, confirmedHub)
+        local img = string.lower(tostring(inst.Image))
+        if contains(img, "avatarheadshot") or contains(img, "type=avatar")
+            or contains(img, "headshot") or contains(img, "avatar-thumbnail")
+            or contains(img, "avatarthumbnail") then
+            return true
+        end
+        local n = string.lower(inst.Name)
+        if containsAny(n, AVATAR_NAMES) or containsAny(n, EXTRA) then return true end
+        if confirmedHub and CONFIG.ReplaceLogo and containsAny(n, LOGO_NAMES) then
+            return true
+        end
+        return false
+    end
+
+    -- Avatar dạng ảnh: phủ badge chữ D lên đúng vị trí, giữ layout của hub
+    local function applyBadge(inst)
+        if processed[inst] then return end
+        processed[inst] = true
+        pcall(function() inst.Image = "" end)
+
+        local badge = Instance.new("TextLabel")
+        badge.Name = "D_Avatar"
+        badge.Size = UDim2.fromScale(1, 1)
+        badge.Position = UDim2.fromScale(0.5, 0.5)
+        badge.AnchorPoint = Vector2.new(0.5, 0.5)
+        badge.BackgroundColor3 = CONFIG.BackgroundColor
+        badge.BackgroundTransparency = 0
+        badge.BorderSizePixel = 0
+        badge.Text = CONFIG.Letter
+        badge.Font = Enum.Font.GothamBlack
+        badge.TextColor3 = CONFIG.TextColor
+        badge.TextScaled = true
+        badge.ZIndex = (inst.ZIndex or 1) + 5
+        badge.Active = false
+        badge.Parent = inst
+
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = CONFIG.Circle and UDim.new(1, 0) or UDim.new(0, 8)
+        corner.Parent = badge
+
+        local constraint = Instance.new("UITextSizeConstraint")
+        constraint.MaxTextSize = 72
+        constraint.MinTextSize = 8
+        constraint.Parent = badge
+    end
+
+    local function tryApplyImage(inst)
+        if processed[inst] then return end
+        local gui = rootGuiOf(inst)
+        if not gui then return end
+        local confirmed = hubGui[gui] == true
+        if isBlocked(gui) and not confirmed then return end
+        if not confirmed then
+            if not (fallbackActive and postStart[gui]) then return end
+        end
+        if isAvatarImage(inst, confirmed) then
+            applyBadge(inst)
+        end
+    end
+
+    -- Avatar dạng chữ R → D, và đổi tên hiển thị RealKid → DungKid
+    local function applyText(inst)
+        local gui = rootGuiOf(inst)
+        if not gui then return end
+        local confirmed = hubGui[gui] == true
+        if isBlocked(gui) and not confirmed then return end
+
+        local t = tostring(inst.Text)
+        local trimmed = t:match("^%s*(.-)%s*$")
+
+        if #trimmed == 1 and string.lower(trimmed) == string.lower(CONFIG.OriginalLetter) then
+            local allowed = confirmed
+            if not allowed and fallbackActive and postStart[gui] then
+                local ctx = string.lower(inst.Name .. " " .. (inst.Parent and inst.Parent.Name or ""))
+                allowed = containsAny(ctx, LETTER_CTX)
+            end
+            if allowed then
+                inst.Text = CONFIG.Letter
+                return
+            end
+        end
+
+        if confirmed or (fallbackActive and postStart[gui]) then
+            local low = string.lower(t)
+            if contains(low, "realkid") or contains(low, "real kid") then
+                inst.Text = rebrandString(t)
+            end
+        end
+    end
+
+    local function watchImage(inst)
+        if watchedImg[inst] then return end
+        watchedImg[inst] = true
+        pcall(function()
+            inst:GetPropertyChangedSignal("Image"):Connect(function()
+                if processed[inst] then
+                    if inst.Image ~= "" then
+                        pcall(function() inst.Image = "" end)
+                    end
+                else
+                    tryApplyImage(inst)
+                end
+            end)
+        end)
+    end
+
+    local function watchText(inst)
+        if watchedTxt[inst] then return end
+        watchedTxt[inst] = true
+        pcall(function()
+            inst:GetPropertyChangedSignal("Text"):Connect(function()
+                applyText(inst)
+            end)
+        end)
+    end
+
+    local function processNode(d)
+        if d:IsA("ImageLabel") or d:IsA("ImageButton") then
+            watchImage(d)
+            tryApplyImage(d)
+        elseif d:IsA("TextLabel") or d:IsA("TextButton") or d:IsA("TextBox") then
+            watchText(d)
+            applyText(d)
+        end
+    end
+
+    local function markHub(gui)
+        if hubGui[gui] then return end
+        hubGui[gui] = true
+        pcall(function()
+            for _, d in ipairs(gui:GetDescendants()) do
+                processNode(d)
+            end
+        end)
+    end
+
+    local function inspect(inst)
+        if not inst or not inst.Parent then return end
+        pcall(function()
+            if inst:IsA("ScreenGui") and not registered[inst] then
+                registered[inst] = true
+                postStart[inst] = initialScanDone
+                local n = string.lower(inst.Name)
+                if contains(n, "realkid") or contains(n, "real kid") or contains(n, NAME_LOW) then
+                    markHub(inst)
+                else
+                    for _, d in ipairs(inst:GetDescendants()) do
+                        if isHubMarker(d) then markHub(inst) break end
+                    end
+                end
+            end
+            if isHubMarker(inst) then
+                local gui = rootGuiOf(inst)
+                if gui then markHub(gui) end
+            end
+            processNode(inst)
+        end)
+    end
+
+    for _, r in ipairs(roots) do
+        pcall(function()
+            for _, d in ipairs(r:GetDescendants()) do inspect(d) end
+            r.DescendantAdded:Connect(inspect)
+        end)
+    end
+    initialScanDone = true
+
+    -- Chưa thấy GUI mang dấu hiệu hub sau N giây → quét rộng (vẫn né GUI hệ thống)
+    spawnFn(function()
+        waitFn(CONFIG.FallbackSeconds)
+        if not next(hubGui) then
+            fallbackActive = true
+            for _, r in ipairs(roots) do
+                pcall(function()
+                    for _, d in ipairs(r:GetDescendants()) do processNode(d) end
+                end)
+            end
+        end
+    end)
+
+    spawnFn(function()
+        pcall(function()
+            waitFn(3)
+            StarterGui:SetCore("SendNotification", {
+                Title = CONFIG.HubName .. " • bản " .. CONFIG.Letter,
+                Text = "Giữ nguyên công năng gốc • Avatar " .. CONFIG.OriginalLetter .. " → " .. CONFIG.Letter,
+                Duration = 6,
+            })
+        end)
+    end)
+end)
+
+if not engineOk then
+    warn(TAG .. "Bộ rebrand gặp lỗi (hub vẫn chạy bình thường): " .. tostring(engineErr))
+end
+
+-- ═══════════════════ LOAD HUB GỐC — GIỮ NGUYÊN ═══════════════════
+-- Nguồn chính chủ RealKid (giữ nguyên để hub tự cập nhật bản mới nhất):
+--   loadstring(game:HttpGet("https://raw.githubusercontent.com/realkidhub/realkid/refs/heads/main/main.lua"))()
+spawnFn(function()
+    local url = "https://raw.githubusercontent.com/realkidhub/realkid/refs/heads/main/main.lua"
+    local src
+    for i = 1, CONFIG.HttpRetries do
+        local ok, body = pcall(httpGet, url)
+        if ok and type(body) == "string" and #body > 0 then
+            src = body
+            break
+        end
+        warn(TAG .. "Tải hub lần " .. i .. " thất bại, thử lại...")
+        waitFn(2)
+    end
+    if not src then
+        warn(TAG .. "Không tải được hub gốc — kiểm tra mạng / executor có hỗ trợ HttpGet không.")
+        return
+    end
+
+    local fn, compileErr = loadcode(src)
+    if not fn then
+        warn(TAG .. "Lỗi biên dịch hub: " .. tostring(compileErr))
+        return
+    end
+
+    local ok, runErr = pcall(fn)
+    if not ok then
+        warn(TAG .. "Hub gốc báo lỗi: " .. tostring(runErr))
+    end
+end)
